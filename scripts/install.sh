@@ -81,8 +81,8 @@ mktemp_dir() {
 # --- prompts ----------------------------------------------------------------
 # Prompts read from /dev/tty so the script still works when piped to bash.
 TTY_FD=0
-if (exec 3</dev/tty) 2>/dev/null; then
-  exec 3</dev/tty
+if (exec 3<>/dev/tty) 2>/dev/null; then
+  exec 3<>/dev/tty
   TTY_FD=3
 fi
 
@@ -352,8 +352,10 @@ install_metis() {
       if check_sha256 "$tmp" "$asset"; then
         ok "checksum verified"
       else
-        warn "checksum not verified; continuing"
+        die "checksum verification failed for ${asset}; refusing to install"
       fi
+    else
+      warn "could not download SHA256SUMS; skipping checksum verification"
     fi
     tar -xzf "$tmp/$asset" -C "$tmp" || die "could not extract ${asset}"
     [ -f "$tmp/metis-agent" ] || die "archive did not contain metis-agent"
@@ -429,20 +431,31 @@ install_ollama() {
   step "Installing Ollama"
   if have ollama; then ok "Ollama is already installed"; return 0; fi
   if [ "$OS" = "linux" ]; then
+    if [ "$DRY_RUN" -eq 0 ] && [ "$(id -u)" -ne 0 ] && ! sudo -n true 2>/dev/null; then
+      warn "Ollama installation needs root; install it manually (https://ollama.com/download) or re-run with sudo."
+      return 1
+    fi
     say "running the official Ollama installer (it may ask for sudo)"
     if [ "$DRY_RUN" -eq 1 ]; then
       printf '%s  + curl -fsSL https://ollama.com/install.sh | sh%s\n' "$C_DIM" "$C_RESET"
       return 0
     fi
-    curl -fsSL https://ollama.com/install.sh | sh
+    if ! curl -fsSL https://ollama.com/install.sh | sh; then
+      warn "Ollama installer failed (often needs root/sudo). Install it manually: https://ollama.com/download"
+      return 1
+    fi
   elif [ "$OS" = "darwin" ]; then
     if have brew; then
-      run brew install ollama
+      run brew install ollama || { warn "brew install ollama failed"; return 1; }
     else
-      die "install Ollama from https://ollama.com/download, then re-run this installer"
+      warn "install Ollama from https://ollama.com/download, then re-run this installer"
+      return 1
     fi
   fi
-  have ollama || die "Ollama install did not produce an ollama binary"
+  if ! have ollama; then
+    warn "Ollama is not installed; continuing without a backend"
+    return 1
+  fi
   ok "Ollama installed"
 }
 
@@ -485,7 +498,7 @@ select_ollama_model() {
     fi
     step "Pulling ${MODEL}"
     say "this downloads several GB on first run"
-    run ollama pull "$MODEL"
+    run ollama pull "$MODEL" || warn "model pull failed; you can pull later with: ollama pull ${MODEL}"
     return 0
   fi
 
@@ -502,7 +515,7 @@ select_ollama_model() {
         MODEL="${opts[$idx]}"
       elif [ "$idx" -eq $((${#opts[@]}-1)) ]; then
         MODEL="$rec"
-        run ollama pull "$MODEL"
+        run ollama pull "$MODEL" || warn "model pull failed; you can pull later with: ollama pull ${MODEL}"
       else
         MODEL="$first"
       fi
@@ -521,7 +534,7 @@ select_ollama_model() {
   if [ "$PULL_MODEL" -eq 1 ] && ask_yes_no "No Ollama model found. Pull ${rec} (several GB)?" y; then
     MODEL="$rec"
     step "Pulling ${MODEL}"
-    run ollama pull "$MODEL"
+    run ollama pull "$MODEL" || warn "model pull failed; you can pull later with: ollama pull ${MODEL}"
   else
     MODEL=""
     warn "no model configured; pass --model later or run: ollama pull ${rec}"
@@ -529,9 +542,14 @@ select_ollama_model() {
 }
 
 setup_ollama() {
-  install_ollama
-  start_ollama
-  select_ollama_model
+  if ! install_ollama; then
+    warn "skipping Ollama setup; configure a backend manually later"
+    BACKEND=none
+    INSTALL_BACKEND=0
+    return 0
+  fi
+  start_ollama || true
+  select_ollama_model || true
   BACKEND=ollama
 }
 
@@ -893,6 +911,10 @@ verify_install() {
 if [ -z "$MODE" ]; then
   if [ "$TTY_FD" -eq 0 ]; then
     MODE=easy
+    # Non-interactive (piped) installs default to the binary only so a missing
+    # sudo password or unavailable Ollama cannot break `curl | bash`. Pass
+    # --easy or --backend to set up a model backend during install.
+    [ -n "$BACKEND" ] || BACKEND=none
   else
     printf '\n%sHow do you want to install Metis?%s\n' "$C_BOLD" "$C_RESET" >&"$TTY_FD"
     printf '  1) Easy     — Ollama + %s, everything configured (recommended)\n' "$DEFAULT_MODEL" >&"$TTY_FD"
@@ -954,7 +976,10 @@ verify_install
 
 step "Done"
 if [ "$BACKEND" = "none" ]; then
-  say "Metis is installed. Configure a backend later with: metis-agent --provider ... --model ..."
+  say "Metis is installed, but no model backend was configured."
+  say "Install a backend (Ollama recommended) and then run:"
+  say "  metis-agent --provider ollama --model MODEL"
+  say "or re-run this installer with --easy once Ollama is installed."
 else
   say "Backend: $BACKEND"
   [ -n "${MODEL:-}" ] && say "Model:   $MODEL"
