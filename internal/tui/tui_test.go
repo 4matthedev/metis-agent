@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -203,4 +204,42 @@ func TestViewDoesNotBlockDuringRun(t *testing.T) {
 
 	close(completer.release)
 	<-done
+}
+
+func TestMemoryCommandShowAndClear(t *testing.T) {
+	dir := t.TempDir()
+	a := agent.New(agent.Config{Registry: tools.NewRegistry(dir)})
+	m := newModel(a, Options{Dir: dir})
+
+	// Empty memory reports the path instead of failing.
+	m.command("/memory")
+	last := m.blocks[len(m.blocks)-1]
+	if !strings.Contains(last.text, "empty") || !strings.Contains(last.text, "MEMORY.md") {
+		t.Errorf("empty /memory = %q", last.text)
+	}
+
+	// Write a note through the memory tool, then show it.
+	a.Registry().Execute(context.Background(), "memory_write", []byte(`{"action":"append","content":"Prefer sqlite."}`))
+	m.command("/memory")
+	last = m.blocks[len(m.blocks)-1]
+	if !strings.Contains(last.text, "Prefer sqlite.") {
+		t.Errorf("/memory missing the note:\n%s", last.text)
+	}
+
+	// Clear removes the file.
+	m.command("/memory clear")
+	last = m.blocks[len(m.blocks)-1]
+	if !strings.Contains(last.text, "cleared") {
+		t.Errorf("/memory clear = %q", last.text)
+	}
+	if _, err := os.Stat(tools.MemoryPath(dir)); !os.IsNotExist(err) {
+		t.Errorf("memory file still present after clear: %v", err)
+	}
+
+	// Unknown subcommand shows usage.
+	m.command("/memory frobnicate")
+	last = m.blocks[len(m.blocks)-1]
+	if !strings.Contains(last.text, "usage:") {
+		t.Errorf("/memory frobnicate = %q", last.text)
+	}
 }

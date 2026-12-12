@@ -32,6 +32,7 @@ ASSUME_YES=0
 DRY_RUN=0
 PREFIX=""
 VERSION="latest"
+FROM_SOURCE=0
 INSTALL_BACKEND=1
 PULL_MODEL=1
 UNINSTALL=0
@@ -131,6 +132,8 @@ Options:
   --model NAME        Model to use (overrides auto-detection)
   --no-model          Do not download/pull a model
   --no-backend        Install Metis only (same as --backend none)
+  --from-source       Build the binary from this repo checkout instead of
+                      downloading a release (for development)
   --version TAG       Install a specific release (e.g. 0.1.0; default: latest)
   --prefix DIR        Install prefix (default: \$HOME/.local)
   --uninstall         Remove Metis (keeps config, models, and checkpoints)
@@ -154,6 +157,7 @@ while [ $# -gt 0 ]; do
     --model) shift; MODEL="${1:-}"; MODEL_EXPLICIT=1 ;;
     --no-model) PULL_MODEL=0 ;;
     --no-backend) BACKEND=none; INSTALL_BACKEND=0 ;;
+    --from-source) FROM_SOURCE=1 ;;
     --version) shift; VERSION="${1:-latest}" ;;
     --prefix) shift; PREFIX="${1:-}" ;;
     --yes|-y) ASSUME_YES=1 ;;
@@ -324,10 +328,40 @@ check_sha256() { # dir asset
   fi
 }
 
+# install_metis_from_source builds the binary from the repository checkout that
+# contains this script (scripts/..), so `metis` runs the local code instead of
+# a published release. Used during development.
+install_metis_from_source() {
+  local tmp="$1" src ver
+  src="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+  [ -f "$src/go.mod" ] || die "--from-source must run from a metis-agent checkout (no go.mod next to this script)"
+  need go
+  ver="dev"
+  if [ "$VERSION" != "latest" ]; then
+    ver="${VERSION#v}"
+  elif command -v git >/dev/null 2>&1; then
+    ver="$(git -C "$src" describe --tags --always 2>/dev/null || echo dev)"
+    ver="${ver#v}"
+  fi
+  say "building from source: $src (version $ver)"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf '%s  + go build -trimpath -ldflags "-s -w -X main.version=%s" -o %s%s\n' "$C_DIM" "$ver" "$REAL_BIN" "$C_RESET"
+    return 0
+  fi
+  ( cd "$src" && go build -trimpath -ldflags "-s -w -X main.version=${ver}" -o "$REAL_BIN" . ) \
+    || die "go build failed in $src"
+  ok "built $REAL_BIN from source (version $ver)"
+}
+
 install_metis() {
   step "Installing metis-agent"
   local tmp asset url sums
   tmp="$(mktemp_dir)"
+
+  if [ "$FROM_SOURCE" -eq 1 ]; then
+    install_metis_from_source "$tmp"
+    return 0
+  fi
 
   if [ "$VERSION" = "latest" ]; then
     asset="metis-agent_${OS}_${ARCH}.tar.gz"

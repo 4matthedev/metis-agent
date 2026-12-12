@@ -1,6 +1,6 @@
 GO ?= go
 
-.PHONY: all build test race cover vet fmt fmtcheck check clean
+.PHONY: all build test race cover vet fmt fmtcheck check clean install
 
 all: check
 
@@ -30,6 +30,11 @@ fmtcheck:
 	fi
 
 check: fmtcheck vet build test
+
+# Install the local checkout (builds from source; use scripts/install.sh
+# without --from-source for a release install).
+install:
+	./scripts/install.sh --from-source --no-backend
 
 clean:
 	rm -f coverage.out

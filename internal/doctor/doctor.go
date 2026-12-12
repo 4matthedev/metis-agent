@@ -107,6 +107,19 @@ func Run(ctx context.Context, opts Options) []Check {
 		add("shell", false, "sh not found; pass --no-shell")
 	}
 
+	// The installer puts a short `metis` command on PATH. Follow the symlink
+	// chain so a stale command pointing at a removed launcher is reported
+	// instead of silently passing.
+	if path, err := exec.LookPath("metis"); err != nil {
+		add("metis command", false, "metis not found on PATH; run scripts/install.sh")
+	} else if target, err := filepath.EvalSymlinks(path); err != nil {
+		add("metis command", false, fmt.Sprintf("%s resolves to a missing file; re-run the installer", path))
+	} else if st, err := os.Stat(target); err != nil || !st.Mode().IsRegular() {
+		add("metis command", false, fmt.Sprintf("%s does not point at an executable; re-run the installer", path))
+	} else {
+		add("metis command", true, fmt.Sprintf("%s -> %s", path, target))
+	}
+
 	add("tools", opts.ToolCount > 0, fmt.Sprintf("%d registered", opts.ToolCount))
 	if opts.Values.Verify != "" {
 		add("auto-verify", true, opts.Values.Verify)

@@ -133,7 +133,7 @@ metis-agent/
 │       ├── diff.go             # unified diff rendering
 │       └── tui_test.go
 ├── scripts/
-│   ├── install.sh              # curl installer (easy/advanced, --uninstall)
+│   ├── install.sh              # curl installer (easy/advanced, --from-source, --uninstall)
 │   └── install.ps1             # native Windows installer
 ├── .github/workflows/
 │   ├── ci.yml                  # fmt, vet, build, race, cross-builds
@@ -880,9 +880,17 @@ The installers are the supported path for end users. POSIX has two modes:
   and when none exists recommends a model from detected RAM (`gemma4:e2b`
   below 16 GB, `gemma4:e4b` above).
 
-`--uninstall` removes the binary, launcher, and the PATH block from bash/zsh/
-fish rc files. It keeps config/data/models by default; `--purge` removes them.
-`install.sh` never uninstalls Ollama, llama.cpp, or LM Studio.
+`--uninstall` removes the binary, launcher, the short `metis` command, and the
+PATH block from bash/zsh/fish rc files. It keeps config/data/models by default;
+`--purge` removes them. `install.sh` never uninstalls Ollama, llama.cpp, or LM
+Studio. The installer also creates the short **`metis`** command (a symlink to
+the launcher) so `metis` is the documented way to start Metis from any terminal.
+
+`--from-source` builds the binary from the checkout containing the script
+(`scripts/..`) with `go build -trimpath -ldflags "-s -w -X main.version=..."`
+instead of downloading a release — the development path (`make install` runs
+`install.sh --from-source --no-backend`). The version comes from
+`--version TAG`, else `git describe --tags`, else `dev`.
 
 `scripts/install.ps1` is the native Windows path (Windows 10 1803+ for bundled
 `tar.exe`). It resolves the latest tag through the GitHub API, downloads
@@ -900,6 +908,7 @@ Layout POSIX creates:
 |---|---|
 | `$XDG_DATA_HOME/metis-agent/bin/metis-agent` (default `~/.local/share/...`) | real binary (macOS: `~/Library/Application Support/metis-agent`) |
 | `$PREFIX/bin/metis-agent` (default `~/.local/bin/...`) | generated launcher; starts the backend on demand |
+| `$PREFIX/bin/metis` | short command (symlink to the launcher); the documented way to run Metis |
 | `$PREFIX/bin/Metis-Agent` | capitalized alias (case-sensitive filesystems) |
 | `$XDG_CONFIG_HOME/metis-agent/config.conf` (macOS: `~/Library/Application Support/metis-agent/config.conf`) | global config (preferred) |
 | `$XDG_CONFIG_HOME/metis-agent/config.json` (macOS: `.../config.json`) | legacy JSON config written by the installer |
@@ -925,6 +934,14 @@ at its root. `release.yml` publishes both the versioned and stable names and a
 `--check-update`, and `--update`; development builds report `dev`. If you rename
 assets, update both installers and `internal/update` in the same commit. When no
 release exists the POSIX installer falls back to `git clone` + `go build`.
+
+**Cutting a release:** commit to `main`, then `git tag -a vX.Y.Z && git push
+origin main vX.Y.Z`. The `v*` tag triggers `.github/workflows/release.yml`,
+which runs `go test ./...`, cross-builds the five platform binaries, and
+publishes the GitHub release with notes. There is no version string in the
+source or docs — the tag is the single source of truth. `internal/doctor`
+checks that the `metis` command on PATH still resolves, so a stale install
+after an uninstall shows up as a failing doctor check.
 
 The generated launcher embeds the backend choice at install time, so changing
 `config.conf` or `config.json` by hand does not change which process the launcher starts. The

@@ -209,8 +209,8 @@ func (r *Registry) needApproval(name string, args map[string]any) (ApprovalReque
 		// The memory file lives inside the project, so it needs no approval by
 		// default; with approve-edits on, show the change like any other edit.
 		if r.approveEditsEnabled() {
-			p := memoryPath(r.workDir)
-			current := memoryReadFile(p)
+			p := MemoryPath(r.workDir)
+			current := ReadMemoryFile(p)
 			if next, err := memoryApply(current, args); err == nil && next != current {
 				req.Preview = unifiedDiff(current, next, memoryDirName+"/"+memoryFileName)
 			}

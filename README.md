@@ -123,10 +123,13 @@ Run `install.ps1 -Help` for the full list. Native `windows/arm64` builds are not
 | Linux / macOS | `--backend ollama\|llamacpp\|lmstudio\|none` |
 | Linux / macOS | `--model NAME`, `--no-model`, `--prefix DIR` |
 | Linux / macOS | `--version TAG`, `--yes`, `--dry-run` |
+| Linux / macOS | `--from-source` — build from a local checkout instead of downloading a release |
 | Windows | `-Backend`, `-Model`, `-NoModel`, `-InstallDir` |
 | Windows | `-Version`, `-DryRun`, `-Uninstall` |
 
 Run `scripts/install.sh --help` or `install.ps1 -Help` for details.
+
+The installer provides three names on your PATH: **`metis`** (the short command), `metis-agent`, and `Metis-Agent`. All of them launch the same generated launcher, which starts your backend on demand.
 
 ### Where Metis lives
 
@@ -249,6 +252,7 @@ Type `/` to open the command menu. It filters as you type. Use `↑` / `↓` to 
 | `/theme [auto\|dark\|light]` | Switch syntax-highlighting palette |
 | `/compact` | Summarize the conversation and free context |
 | `/context` | Show message and approximate token usage |
+| `/memory [clear]` | Show or clear the project memory |
 | `/undo` | Restore files changed by the previous turn |
 | `/commit [message]` | Stage everything and commit |
 | `/copy` | Copy the last assistant message |
@@ -277,7 +281,7 @@ startup. You can also declare them in `[mcp.<name>]` sections of
 
 A Skill is a `SKILL.md` file with a `name`, `description`, an optional `run` command, and a Markdown body. Running a Skill is approval-gated, just like `shell`.
 
-The plain REPL supports `/help`, `/status`, `/tools`, `/reset`, `/autoapprove`, `/approve-edits`, `/model`, `/compact`, `/context`, `/undo`, `/commit`, `/mcp`, and `/skills`. Entering `/` alone prints the command list.
+The plain REPL supports `/help`, `/status`, `/tools`, `/reset`, `/autoapprove`, `/approve-edits`, `/model`, `/compact`, `/context`, `/memory`, `/undo`, `/commit`, `/mcp`, and `/skills`. Entering `/` alone prints the command list.
 
 Each prompt keeps previous turns in the conversation, bounded by `--window`. Use `/reset` to start fresh.
 
@@ -402,7 +406,7 @@ This lets longer sessions continue while retaining important decisions, files, a
 
 ### Project memory
 
-Metis keeps durable notes in `.metis-agent/MEMORY.md` inside the project. The file is loaded into the system prompt on every run, and the agent maintains it with the `memory_read` and `memory_write` tools: dated entries, corrections via replace, and a 16 KB cap that trims the oldest notes. Writes stay inside the project, so they need no approval (unless `approve_edits` is on, in which case the diff is shown first).
+Metis keeps durable notes in `.metis-agent/MEMORY.md` inside the project. The file is loaded into the system prompt on every run, and the agent maintains it with the `memory_read` and `memory_write` tools: dated entries, corrections via replace, and a 16 KB cap that trims the oldest notes. Writes stay inside the project, so they need no approval (unless `approve_edits` is on, in which case the diff is shown first). Use `/memory` to inspect the file yourself and `/memory clear` to start over.
 
 ---
 

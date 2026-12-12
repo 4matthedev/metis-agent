@@ -499,7 +499,7 @@ func (r *Registry) mutationPaths(name string, args map[string]any) []string {
 	case "memory_write":
 		// The memory file path is fixed inside the project, so it is always
 		// safe to snapshot for undo.
-		paths = append(paths, memoryPath(r.workDir))
+		paths = append(paths, MemoryPath(r.workDir))
 	}
 	return paths
 }

@@ -20,14 +20,16 @@ const (
 	maxMemoryBytes = 16 * 1024
 )
 
-// memoryPath resolves the project memory file for a work directory.
-func memoryPath(workDir string) string {
+// MemoryPath resolves the project memory file for a work directory. It is
+// exported so frontends (TUI, REPL) can show or clear the file without
+// duplicating the path layout.
+func MemoryPath(workDir string) string {
 	return filepath.Join(workDir, memoryDirName, memoryFileName)
 }
 
-// memoryReadFile returns the current memory content; a missing file reads as
+// ReadMemoryFile returns the current memory content; a missing file reads as
 // an empty string.
-func memoryReadFile(p string) string {
+func ReadMemoryFile(p string) string {
 	b, err := os.ReadFile(p)
 	if err != nil {
 		return ""
@@ -91,7 +93,7 @@ func NewMemoryReadTool(workDir string) *Tool {
 		Description: "Read the project memory: durable notes about this project that are loaded into the agent's prompt on every run.",
 		Parameters:  objectSchema(map[string]any{}),
 		Handler: func(context.Context, map[string]any) (string, error) {
-			content := strings.TrimSpace(memoryReadFile(memoryPath(workDir)))
+			content := strings.TrimSpace(ReadMemoryFile(MemoryPath(workDir)))
 			if content == "" {
 				return "(project memory is empty: " + memoryDirName + "/" + memoryFileName + ")", nil
 			}
@@ -114,8 +116,8 @@ func NewMemoryWriteTool(workDir string) *Tool {
 			"new_text": propSchema{Type: "string", Description: "Replacement text for action replace."},
 		}),
 		Handler: func(_ context.Context, args map[string]any) (string, error) {
-			p := memoryPath(workDir)
-			current := memoryReadFile(p)
+			p := MemoryPath(workDir)
+			current := ReadMemoryFile(p)
 			next, err := memoryApply(current, args)
 			if err != nil {
 				return "", err

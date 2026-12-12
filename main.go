@@ -765,6 +765,7 @@ const replCommandHelp = `Commands
   /model [name]      list models or switch the active model
   /compact           summarize the conversation to free context
   /context           show context usage
+  /memory [clear]    show or clear the project memory
   /undo              restore files changed by the previous turn
   /commit [message]  stage everything and commit (generates a message)
   /mcp [subcommand]  manage MCP servers (list/add/remove/reconnect)
@@ -1004,6 +1005,31 @@ func runREPL(ctx context.Context, a *agent.Agent, opts replOptions) {
 				fmt.Fprintf(os.Stderr, "messages  %d (window %d)\ntokens    ~%d (%s)\nsession    %d prompt + %d completion tokens total\nuse /compact to summarize\n",
 					info.Messages, info.Window, info.PromptTokens, source,
 					info.TotalPromptTokens, info.TotalCompletionTokens)
+				continue
+			case "/memory":
+				fields := strings.Fields(line)
+				action := ""
+				if len(fields) > 1 {
+					action = strings.ToLower(fields[1])
+				}
+				p := tools.MemoryPath(opts.Dir)
+				switch action {
+				case "", "show":
+					content := strings.TrimSpace(tools.ReadMemoryFile(p))
+					if content == "" {
+						fmt.Fprintf(os.Stderr, "(project memory is empty: %s)\n", p)
+					} else {
+						fmt.Fprintf(os.Stderr, "%s\n\n(%s — edit it with the memory tools or /memory clear)\n", content, p)
+					}
+				case "clear":
+					if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+						fmt.Fprintf(os.Stderr, "clear memory: %v\n", err)
+					} else {
+						fmt.Fprintf(os.Stderr, "cleared the project memory (%s)\n", p)
+					}
+				default:
+					fmt.Fprintln(os.Stderr, "usage: /memory [clear]")
+				}
 				continue
 			case "/undo":
 				if opts.Undo == nil {

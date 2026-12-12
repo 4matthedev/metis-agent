@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
 	"runtime"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"metis-agent/internal/llm"
+	"metis-agent/internal/tools"
 )
 
 // slashCommand describes one command shown in the completion menu.
@@ -22,7 +24,7 @@ type slashCommand struct {
 
 // maxSuggestions is a generous cap on completion rows; the real limit is the
 // terminal height, so the whole command list fits in a typical terminal.
-const maxSuggestions = 24
+const maxSuggestions = 32
 
 // slashCommands is the single source of truth for the completion menu. Aliases
 // are accepted by command() but omitted here so the list stays short.
@@ -44,6 +46,7 @@ var slashCommands = []slashCommand{
 	{"/theme", "[auto|dark|light]", "switch the syntax-highlighting palette"},
 	{"/compact", "", "summarize the conversation to free context"},
 	{"/context", "", "show context usage"},
+	{"/memory", "[clear]", "show or clear the project memory"},
 	{"/undo", "", "restore files changed by the previous turn"},
 	{"/commit", "[message]", "stage everything and commit (generates a message)"},
 	{"/mcp", "[list|add|remove|reconnect]", "manage MCP servers"},
@@ -567,6 +570,33 @@ func (m *Model) command(text string) tea.Cmd {
 			info.Messages, info.Window, info.PromptTokens, source,
 			info.TotalPromptTokens, info.TotalCompletionTokens)
 		m.blocks = append(m.blocks, block{kind: blockSystem, text: text + "\n\nuse /compact to summarize the conversation"})
+		m.input.Reset()
+		m.layout()
+		m.syncViewport(false)
+	case "/memory":
+		action := ""
+		if len(fields) > 1 {
+			action = strings.ToLower(fields[1])
+		}
+		p := tools.MemoryPath(m.opts.Dir)
+		switch action {
+		case "", "show":
+			content := strings.TrimSpace(tools.ReadMemoryFile(p))
+			if content == "" {
+				text = "(project memory is empty: " + p + ")"
+			} else {
+				text = content + "\n\n(" + p + " — edit it with the memory tools or /memory clear)"
+			}
+		case "clear":
+			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+				text = "clear memory: " + err.Error()
+			} else {
+				text = "cleared the project memory (" + p + ")"
+			}
+		default:
+			text = "usage: /memory [clear]"
+		}
+		m.blocks = append(m.blocks, block{kind: blockSystem, text: text})
 		m.input.Reset()
 		m.layout()
 		m.syncViewport(false)
