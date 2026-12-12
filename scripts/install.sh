@@ -5,7 +5,7 @@
 #   curl -fsSL ... | bash -s -- --advanced
 #
 # Easy mode (default) installs Ollama + gemma4:e2b, installs Metis, and writes a
-# global config so `metis-agent` works from any directory (including $HOME).
+# global config so `metis` works from any directory (including $HOME).
 #
 # Advanced mode lets you pick Ollama, llama.cpp, or LM Studio, reuses a model
 # you already have, and offers gemma4:e2b when none is found.
@@ -253,7 +253,7 @@ strip_installer_path_lines() {
 uninstall_metis() {
   step "Uninstalling Metis Agent"
   local removed=0 f rc
-  for f in "$WRAPPER" "$BIN_DIR/Metis-Agent" "$REAL_BIN"; do
+  for f in "$WRAPPER" "$BIN_DIR/Metis-Agent" "$BIN_DIR/metis" "$REAL_BIN"; do
     if [ -e "$f" ] || [ -L "$f" ]; then
       if [ "$DRY_RUN" -eq 0 ]; then rm -f "$f"; fi
       ok "removed $f"
@@ -842,9 +842,14 @@ WRAPPER_EOF
   fi
   ok "launcher: $WRAPPER"
 
-  # Also provide the capitalized spelling. On case-insensitive filesystems
-  # (default macOS) this is the same file, so failure is expected and harmless.
+  # Provide the short `metis` command and the capitalized spelling. The short
+  # name is what most people type; `metis` is the primary way to start Metis.
+  # On case-insensitive filesystems (default macOS) `Metis-Agent` may collide
+  # with `metis`, so failure is expected and harmless.
   if [ "$DRY_RUN" -eq 0 ]; then
+    if ln -sfn "$WRAPPER" "$BIN_DIR/metis" 2>/dev/null; then
+      ok "command: $BIN_DIR/metis"
+    fi
     if ln -sfn "$WRAPPER" "$BIN_DIR/Metis-Agent" 2>/dev/null; then
       ok "alias: $BIN_DIR/Metis-Agent"
     fi
@@ -904,7 +909,8 @@ verify_install() {
   [ -x "$REAL_BIN" ] || die "binary missing at $REAL_BIN"
   "$REAL_BIN" --help >/dev/null 2>&1 || die "installed binary does not run; please report this"
   [ -x "$WRAPPER" ] || die "launcher missing at $WRAPPER"
-  ok "metis-agent runs"
+  [ -e "$BIN_DIR/metis" ] || [ -L "$BIN_DIR/metis" ] || die "short command missing at $BIN_DIR/metis"
+  ok "metis runs"
 }
 
 # --- main -------------------------------------------------------------------
@@ -978,7 +984,7 @@ step "Done"
 if [ "$BACKEND" = "none" ]; then
   say "Metis is installed, but no model backend was configured."
   say "Install a backend (Ollama recommended) and then run:"
-  say "  metis-agent --provider ollama --model MODEL"
+  say "  metis --provider ollama --model MODEL"
   say "or re-run this installer with --easy once Ollama is installed."
 else
   say "Backend: $BACKEND"
@@ -986,7 +992,7 @@ else
 fi
 say ""
 say "Run it from anywhere, including your home folder:"
-say "  ${C_BOLD}metis-agent${C_RESET}    (or ${C_BOLD}Metis-Agent${C_RESET})"
+say "  ${C_BOLD}metis${C_RESET}    (also: ${C_BOLD}metis-agent${C_RESET} or ${C_BOLD}Metis-Agent${C_RESET})"
 say ""
 say "The launcher starts the backend automatically if it is not running."
 say "Logs: $LOG_FILE"
