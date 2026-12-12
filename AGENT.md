@@ -69,7 +69,7 @@ metis-agent/
 │   ├── embeddings/             # Cached semantic index + OpenAI-compatible client
 │   │   ├── embeddings.go       # index build/search, cache, chunking
 │   │   └── embeddings_test.go
-│   ├── instructions/           # AGENTS.md/METIS.md/CLAUDE.md/rules loading
+│   ├── instructions/           # AGENTS.md/METIS.md/CLAUDE.md/rules + MEMORY.md loading
 │   ├── llm/                    # OpenAI-compatible client
 │   │   ├── client.go           # SSE parser, JSON fallback, streaming, model-not-loaded
 │   │   ├── provider.go         # provider presets, Resolve(), probing, --list-models
@@ -114,10 +114,12 @@ metis-agent/
 │   │   ├── json.go             # json_query
 │   │   ├── system.go           # system_info, env_get, which, port_check
 │   │   ├── todo.go             # in-session todo store
+│   │   ├── memory.go           # memory_read/memory_write (.metis-agent/MEMORY.md)
 │   │   ├── web.go              # http_fetch, download_file (+ SSRF guards)
 │   │   ├── shell.go            # shell tool: exec, process group kill, output cap, ANSI
 │   │   ├── proc_unix.go / proc_other.go   # process-group kill (platform-specific)
 │   │   ├── tool_test.go
+│   │   ├── memory_test.go
 │   │   └── security_test.go    # path escapes, policy bypass, approval tests
 │   └── tui/                    # Bubble Tea UI
 │       ├── tui.go              # Model, Update loop, key handling
@@ -255,9 +257,21 @@ rather than silently sending `none`. `embedding_model` enables the
    to roll back the partial step, emit `EventError`, return.
 
 `Compact(ctx)` summarizes the visible transcript with the configured model and
-replaces history with a summary/acknowledgement pair. `ContextInfo()` returns
-message count, an approximate token count (content + tool arguments / 4), and
-the configured window for `/context` and the status meter.
+replaces history with a summary/acknowledgement pair (wrapper around
+`compactLocked`; `Run` calls the locked variant under the held lock).
+`ContextInfo()` returns a `ContextInfo` struct: message count, prompt tokens
+(exact when the provider reported usage; otherwise estimated as content + tool
+arguments / 4), the configured window, and cumulative usage totals for
+`/context` and the status meter. Usage is recorded from `llm.Completion.Usage`
+after each model turn (`recordUsage`) and reset by `Reset()`/`LoadHistory()`.
+
+**Auto-compact:** at the start of `Run`, before appending the user message (so
+the rollback index stays valid), `autoCompactReasonLocked` checks two triggers:
+`AutoCompactPct` (0–100, default 0=off in tests; `config.Defaults()` sets 80)
+fires when estimated usage ≥ pct% of `Window`; `MaxContextTokens` (>0) fires
+when estimated prompt tokens exceed the budget. When triggered, `Run` compacts
+first; a failed compaction emits a second `EventCompact` with "skipped" text —
+**not** `EventError`, which the TUI treats as run-ending.
 
 **Key invariants to preserve:**
 - **One model turn per step**, and the history is only advanced atomically on
@@ -272,8 +286,8 @@ the configured window for `/context` and the status meter.
   implementation in `main.go` is `llm.Router`.
 
 **Events (`agent.Event`):** `EventStep`, `EventText`, `EventToolCall`,
-`EventToolResult`, `EventDone`, `EventError`. Each carries `Step`, `Text`,
-`Tool`, `Args`, `Result`, `Err`, `Duration`.
+`EventToolResult`, `EventDone`, `EventError`, `EventCompact`. Each carries
+`Step`, `Text`, `Tool`, `Args`, `Result`, `Err`, `Duration`.
 
 ### Operating modes
 
@@ -362,7 +376,7 @@ for the test vectors).
 5. On success, count the mutation; cap the result at `maxToolResult` (96KB) via
    `truncateText` (head + tail) and redact credentials (unless disabled).
 
-### Built-in tools (~38)
+### Built-in tools (~40)
 Registered in `registry.go` in groups:
 - **Discovery/reading:** `list_dir`, `glob`, `project_info`, `repo_map`,
   `file_read`, `file_read_many`, `file_stat`, `search`, `hash_file`, `json_query`
@@ -376,6 +390,9 @@ Registered in `registry.go` in groups:
 - **Verification:** `diagnostics` (detects Go/Rust/Node/Python checks)
 - **Delegation:** `subagent` (read-only nested agent, injected from `features.go`)
 - **Planning:** `todo_write`, `todo_read`
+- **Memory:** `memory_read`, `memory_write` (fixed path `<project>/.metis-agent/MEMORY.md`,
+  loaded into the system prompt every run by `internal/instructions`; capped at 16 KB,
+  oldest entries trimmed)
 - **Shell:** `shell` (approval-gated; disabled with `--no-shell`)
 - **Time:** `time`
 
@@ -445,6 +462,7 @@ allowed. Instead of blocking, `needApproval()` prompts before:
 | `replace_in_files` | Non-dry-run, or any path outside project |
 | `env_get` | `show_secrets=true` |
 | In-project `file_write`/`file_edit`/`multi_edit` | Only with `--approve-edits`; the prompt includes a unified diff |
+| `memory_write` | Never (fixed in-project path); with `--approve-edits`, shows the diff like other edits |
 | Out-of-project read/write (`file_write`, `file_edit`, `multi_edit`, `make_dir`,
   `file_move`, `file_copy`, reads, `git_*`) | Yes, if `!insideProject()` |
 

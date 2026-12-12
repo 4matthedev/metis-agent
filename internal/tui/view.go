@@ -275,19 +275,37 @@ func (m *Model) footerView() string {
 // called while no run is active: the agent holds its lock for the whole run,
 // and View is rendered on the same goroutine as the UI loop.
 func (m *Model) refreshContextInfo() {
-	msgs, _, window := m.agent.ContextInfo()
-	m.ctxMsgs = msgs
-	m.ctxWindow = window
+	info := m.agent.ContextInfo()
+	m.ctxMsgs = info.Messages
+	m.ctxWindow = info.Window
+	m.ctxTokens = info.PromptTokens
+	m.ctxExact = info.Exact
 }
 
-// contextMeter renders cached message usage against the configured window.
+// contextMeter renders cached context usage against the configured window.
 // It deliberately avoids Agent.ContextInfo: calling into the agent from View
 // deadlocks as soon as a run starts.
 func (m *Model) contextMeter() string {
 	if m.ctxWindow <= 0 {
 		return fmt.Sprintf("ctx %d", m.ctxMsgs)
 	}
-	return fmt.Sprintf("ctx %d/%d", m.ctxMsgs, m.ctxWindow)
+	base := fmt.Sprintf("ctx %d/%d", m.ctxMsgs, m.ctxWindow)
+	if m.ctxTokens > 0 {
+		return fmt.Sprintf("%s · ~%s tok", base, formatTokens(m.ctxTokens))
+	}
+	return base
+}
+
+// formatTokens renders a token count compactly for the status bar.
+func formatTokens(n int) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	case n >= 1_000:
+		return fmt.Sprintf("%.1fk", float64(n)/1_000)
+	default:
+		return fmt.Sprintf("%d", n)
+	}
 }
 
 func joinLR(left, right string, width int) string {

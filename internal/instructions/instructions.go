@@ -36,6 +36,7 @@ func candidates(workDir string, extra []string) []string {
 		"CLAUDE.md",
 		filepath.Join(".metis-agent", "rules.md"),
 		filepath.Join(".metis-agent", "instructions.md"),
+		filepath.Join(".metis-agent", "MEMORY.md"),
 	} {
 		out = append(out, filepath.Join(workDir, name))
 	}

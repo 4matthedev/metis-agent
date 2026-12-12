@@ -18,14 +18,20 @@ import (
 
 // Values is the fully resolved runtime configuration.
 type Values struct {
-	Provider         string
-	BaseURL          string
-	Model            string
-	APIKey           string
-	Temperature      float64
-	Thinking         string
-	MaxSteps         int
-	Window           int
+	Provider    string
+	BaseURL     string
+	Model       string
+	APIKey      string
+	Temperature float64
+	Thinking    string
+	MaxSteps    int
+	Window      int
+	// AutoCompactPct triggers automatic compaction when the context reaches
+	// this percentage of its capacity. 0 disables it.
+	AutoCompactPct int
+	// MaxContextTokens, when > 0, enables the token-based auto-compact trigger
+	// using server-reported prompt tokens. 0 falls back to the message window.
+	MaxContextTokens int
 	Shell            bool
 	ShellTimeoutSec  int
 	Session          bool
@@ -48,6 +54,8 @@ func Defaults() Values {
 		Temperature:      0.3,
 		MaxSteps:         40,
 		Window:           64,
+		AutoCompactPct:   80,
+		MaxContextTokens: 0,
 		Shell:            true,
 		ShellTimeoutSec:  120,
 		Session:          true,
@@ -70,6 +78,8 @@ type File struct {
 	Thinking         *string            `json:"thinking,omitempty"`
 	MaxSteps         *int               `json:"max_steps,omitempty"`
 	Window           *int               `json:"window,omitempty"`
+	AutoCompactPct   *int               `json:"auto_compact_pct,omitempty"`
+	MaxContextTokens *int               `json:"max_context_tokens,omitempty"`
 	Shell            *bool              `json:"shell,omitempty"`
 	ShellTimeoutSec  *int               `json:"shell_timeout_sec,omitempty"`
 	Session          *bool              `json:"session,omitempty"`
@@ -106,6 +116,12 @@ func (f File) Apply(v *Values) {
 	}
 	if f.Window != nil {
 		v.Window = *f.Window
+	}
+	if f.AutoCompactPct != nil {
+		v.AutoCompactPct = *f.AutoCompactPct
+	}
+	if f.MaxContextTokens != nil {
+		v.MaxContextTokens = *f.MaxContextTokens
 	}
 	if f.Shell != nil {
 		v.Shell = *f.Shell
@@ -289,6 +305,20 @@ func ApplyEnv(v *Values) error {
 		}
 		v.Window = n
 	}
+	if s := strings.TrimSpace(os.Getenv("METIS_AUTO_COMPACT_PCT")); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return fmt.Errorf("METIS_AUTO_COMPACT_PCT: %w", err)
+		}
+		v.AutoCompactPct = n
+	}
+	if s := strings.TrimSpace(os.Getenv("METIS_MAX_CONTEXT_TOKENS")); s != "" {
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			return fmt.Errorf("METIS_MAX_CONTEXT_TOKENS: %w", err)
+		}
+		v.MaxContextTokens = n
+	}
 	if s := strings.TrimSpace(os.Getenv("METIS_SHELL")); s != "" {
 		b, err := strconv.ParseBool(s)
 		if err != nil {
@@ -380,6 +410,12 @@ func (v Values) Validate() error {
 	if v.Window < 1 {
 		return fmt.Errorf("window must be at least 1")
 	}
+	if v.AutoCompactPct < 0 || v.AutoCompactPct > 100 {
+		return fmt.Errorf("auto_compact_pct must be between 0 and 100")
+	}
+	if v.MaxContextTokens < 0 {
+		return fmt.Errorf("max_context_tokens must not be negative")
+	}
 	if v.ShellTimeoutSec < 1 {
 		return fmt.Errorf("shell_timeout_sec must be at least 1")
 	}
@@ -415,6 +451,8 @@ func WriteDefault(path string, v Values) error {
 			Temperature:      &v.Temperature,
 			MaxSteps:         &v.MaxSteps,
 			Window:           &v.Window,
+			AutoCompactPct:   &v.AutoCompactPct,
+			MaxContextTokens: &v.MaxContextTokens,
 			Shell:            &v.Shell,
 			ShellTimeoutSec:  &v.ShellTimeoutSec,
 			Session:          &v.Session,

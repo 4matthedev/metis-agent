@@ -20,6 +20,8 @@ temperature = 0.6
 thinking = high
 max_steps = 12
 window = 20
+auto_compact_pct = 75
+max_context_tokens = 32768
 shell = no
 shell_timeout_sec = 30
 session = off
@@ -61,6 +63,9 @@ headers.X-Trace = "1"
 	}
 	if v.Temperature != 0.6 || v.MaxSteps != 12 || v.Window != 20 {
 		t.Fatalf("numbers not applied: %+v", v)
+	}
+	if v.AutoCompactPct != 75 || v.MaxContextTokens != 32768 {
+		t.Fatalf("auto-compact settings not applied: %+v", v)
 	}
 	if v.Thinking != "high" || v.Verify != "go test ./..." || v.VerifyTimeoutSec != 90 {
 		t.Fatalf("thinking/verify not applied: %+v", v)

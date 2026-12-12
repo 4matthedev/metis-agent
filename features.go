@@ -54,6 +54,9 @@ func jsonSink() func(agent.Event) {
 		case agent.EventDone:
 			event["type"] = "done"
 			event["text"] = ev.Text
+		case agent.EventCompact:
+			event["type"] = "compact"
+			event["text"] = ev.Text
 		case agent.EventError:
 			event["type"] = "error"
 			if ev.Err != nil {
@@ -176,7 +179,7 @@ func readOnlyPolicy(name string, _ map[string]any) (bool, string) {
 		"file_stat", "search", "hash_file", "json_query", "diff_files",
 		"git_status", "git_diff", "git_log", "git_show", "git_blame",
 		"http_fetch", "web_search", "system_info", "env_get", "which", "port_check",
-		"todo_write", "todo_read", "time":
+		"todo_write", "todo_read", "memory_read", "time":
 		return true, ""
 	default:
 		return false, "the subagent is read-only"

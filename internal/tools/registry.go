@@ -158,6 +158,9 @@ func NewRegistryWithOptions(opts Options) *Registry {
 	r.Add(NewTodoWriteTool(todos))
 	r.Add(NewTodoReadTool(todos))
 
+	r.Add(NewMemoryReadTool(opts.WorkDir))
+	r.Add(NewMemoryWriteTool(opts.WorkDir))
+
 	if opts.EnableShell {
 		r.Add(NewShellTool(opts.WorkDir, opts.ShellTimeout, opts.MaxOutput))
 	}
@@ -493,6 +496,10 @@ func (r *Registry) mutationPaths(name string, args map[string]any) []string {
 		if !boolArg(args, "dry_run") {
 			paths = add(paths, "path")
 		}
+	case "memory_write":
+		// The memory file path is fixed inside the project, so it is always
+		// safe to snapshot for undo.
+		paths = append(paths, memoryPath(r.workDir))
 	}
 	return paths
 }

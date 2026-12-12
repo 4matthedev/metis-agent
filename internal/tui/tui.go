@@ -171,6 +171,8 @@ type Model struct {
 	// View must never call into it while running or rendering would block.
 	ctxMsgs   int
 	ctxWindow int
+	ctxTokens int
+	ctxExact  bool
 
 	history []string
 	histPos int
@@ -657,6 +659,12 @@ func (m *Model) handleEvent(ev agent.Event) {
 		m.finalizeAssistant()
 		m.terminal = true
 		m.status = "finishing"
+		m.syncViewport(false)
+
+	case agent.EventCompact:
+		m.finalizeAssistant()
+		m.blocks = append(m.blocks, block{kind: blockSystem, text: "auto-compact: " + ev.Text})
+		m.status = "compacting"
 		m.syncViewport(false)
 
 	case agent.EventError:

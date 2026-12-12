@@ -205,6 +205,20 @@ func (r *Registry) needApproval(name string, args map[string]any) (ApprovalReque
 			return req, true
 		}
 
+	case "memory_write":
+		// The memory file lives inside the project, so it needs no approval by
+		// default; with approve-edits on, show the change like any other edit.
+		if r.approveEditsEnabled() {
+			p := memoryPath(r.workDir)
+			current := memoryReadFile(p)
+			if next, err := memoryApply(current, args); err == nil && next != current {
+				req.Preview = unifiedDiff(current, next, memoryDirName+"/"+memoryFileName)
+			}
+			req.Summary = memoryDirName + "/" + memoryFileName
+			req.Reason = "review the memory change before it is written."
+			return req, true
+		}
+
 	case "file_move", "file_copy":
 		if outsideAny(path("from"), path("to")) {
 			req.Summary = path("from") + "  ->  " + path("to")

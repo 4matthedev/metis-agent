@@ -436,6 +436,12 @@ func (s *Server) eventSink(sess *session, msgID string) func(agent.Event) {
 				"messageId":     msgID,
 				"content":       map[string]any{"type": "text", "text": ev.Text},
 			})
+		case agent.EventCompact:
+			s.update(sess, map[string]any{
+				"sessionUpdate": "agent_message_chunk",
+				"messageId":     msgID,
+				"content":       map[string]any{"type": "text", "text": "auto-compact: " + ev.Text + "\n"},
+			})
 		case agent.EventToolCall:
 			toolSeq++
 			id := fmt.Sprintf("call_%d_%d", ev.Step, toolSeq)

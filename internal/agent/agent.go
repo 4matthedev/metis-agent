@@ -40,6 +40,9 @@ const (
 	EventDone
 	// EventError is emitted when the run fails.
 	EventError
+	// EventCompact is emitted when the context exceeded the auto-compact
+	// threshold and the history was summarized. Text carries the reason.
+	EventCompact
 )
 
 // Event is one progress notification from a run. Callbacks are invoked from
@@ -150,6 +153,8 @@ Tools:
 - port_check: check whether local TCP ports are open
 - todo_write: replace the task list for multi-step work
 - todo_read: read the current task list
+- memory_read: read the project memory (durable notes loaded into your prompt every run)
+- memory_write: save durable project knowledge to the memory file (append a dated entry or replace text)
 - shell: run commands such as builds, tests, linters, programs, and package installs
 - skills: manage the skill system (list/info/use/run). A skill is a SKILL.md file with a name, description, an optional run command, and a markdown body. Skills live in <project>/.metis-agent/skills/, $METIS_SKILL_PATHS, and ~/.agents/skills/.
 - time: current local date and time
@@ -158,6 +163,11 @@ Skills:
 - When stuck on a task, first call skills {"action":"list"} to see if a skill fits; if it does, call skills {"action":"info","name":...} to read it.
 - use loads a skill's body into context so you can consult it for the rest of the task.
 - run executes a skill's declared run command. It is approval-gated exactly like shell — the user confirms each run. Do not bypass approval by shelling out to the command directly if a skill's run action is available.
+
+Memory:
+- The project memory (.metis-agent/MEMORY.md) persists across sessions and is loaded into your prompt automatically.
+- Call memory_read early when prior context may matter (past decisions, known gotchas, project conventions).
+- Save durable knowledge with memory_write when you learn it: architecture decisions, environment quirks, recurring pitfalls. Never store transient task state, secrets, or anything you are unsure about.
 
 Workflow:
 1. Explore before editing. Start with project_info on unfamiliar repositories, then use repo_map, list_dir, glob, search, and file_read.
@@ -218,6 +228,14 @@ type Config struct {
 	Verify func(ctx context.Context) (output string, err error)
 	// MaxVerifyAttempts bounds automatic verification retries. Defaults to 2.
 	MaxVerifyAttempts int
+	// AutoCompactPct triggers compaction at the start of a run when the
+	// context reaches this percentage of its capacity. 0 disables the
+	// feature. The capacity is MaxContextTokens when set and usage is known,
+	// otherwise the message window.
+	AutoCompactPct int
+	// MaxContextTokens, when > 0, enables the token-based auto-compact
+	// trigger using the server-reported prompt tokens of the last request.
+	MaxContextTokens int
 	// BeginTurn and EndTurn bracket each Run. They are used for checkpoints.
 	BeginTurn func()
 	EndTurn   func()
@@ -229,6 +247,13 @@ type Agent struct {
 	mode Mode
 	hist *memory.History
 	mu   sync.Mutex
+
+	// Token usage reported by the server (guarded by mu). lastPromptTokens
+	// is the true context size of the most recent request; the totals are
+	// cumulative across the session.
+	lastPromptTokens      int
+	totalPromptTokens     int
+	totalCompletionTokens int
 }
 
 func New(cfg Config) *Agent {
@@ -240,6 +265,9 @@ func New(cfg Config) *Agent {
 	}
 	if cfg.MaxVerifyAttempts < 1 {
 		cfg.MaxVerifyAttempts = 2
+	}
+	if cfg.AutoCompactPct < 0 {
+		cfg.AutoCompactPct = 0
 	}
 	mode := cfg.Mode
 	if mode < ModeGeneral || mode > ModeSimplifier {
@@ -255,6 +283,7 @@ func New(cfg Config) *Agent {
 func (a *Agent) Reset() {
 	a.mu.Lock()
 	a.hist.Reset()
+	a.resetUsageLocked()
 	a.mu.Unlock()
 }
 
@@ -270,7 +299,15 @@ func (a *Agent) ExportHistory() []llm.Message {
 func (a *Agent) LoadHistory(msgs []llm.Message) {
 	a.mu.Lock()
 	a.hist.Load(msgs)
+	a.resetUsageLocked()
 	a.mu.Unlock()
+}
+
+// resetUsageLocked clears the usage counters. The caller holds a.mu.
+func (a *Agent) resetUsageLocked() {
+	a.lastPromptTokens = 0
+	a.totalPromptTokens = 0
+	a.totalCompletionTokens = 0
 }
 
 // HistoryLen returns the number of stored messages.
@@ -311,12 +348,33 @@ func verificationFeedback(out string, err error) string {
 	return msg
 }
 
-// ContextInfo reports the number of stored messages, an approximate token
-// count for those messages, and the configured window.
-func (a *Agent) ContextInfo() (messages, approxTokens, window int) {
+// ContextInfo reports the agent's context usage. PromptTokens is the
+// server-measured prompt size of the last request when the server reports
+// usage (Exact); otherwise it is a rough len/4 estimate of the history.
+type ContextInfo struct {
+	Messages              int
+	PromptTokens          int
+	Exact                 bool
+	Window                int
+	TotalPromptTokens     int
+	TotalCompletionTokens int
+}
+
+func (a *Agent) ContextInfo() ContextInfo {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	all := a.hist.All()
+	info := ContextInfo{
+		Messages:              len(all),
+		Window:                a.cfg.Window,
+		TotalPromptTokens:     a.totalPromptTokens,
+		TotalCompletionTokens: a.totalCompletionTokens,
+	}
+	if a.lastPromptTokens > 0 {
+		info.PromptTokens = a.lastPromptTokens
+		info.Exact = true
+		return info
+	}
 	tokens := 0
 	for _, m := range all {
 		tokens += len(m.Content)/4 + 4
@@ -324,17 +382,23 @@ func (a *Agent) ContextInfo() (messages, approxTokens, window int) {
 			tokens += len(tc.Function.Arguments)/4 + 4
 		}
 	}
-	return len(all), tokens, a.cfg.Window
+	info.PromptTokens = tokens
+	return info
 }
 
 // Compact summarizes the conversation and replaces the history with the
 // summary. It returns the generated summary text.
 func (a *Agent) Compact(ctx context.Context) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.compactLocked(ctx)
+}
+
+// compactLocked performs the compaction. The caller must hold a.mu.
+func (a *Agent) compactLocked(ctx context.Context) (string, error) {
 	if a.cfg.LLM == nil {
 		return "", errors.New("no model is configured")
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
 	all := a.hist.All()
 	if len(all) < 2 {
 		return "", errors.New("nothing to compact yet")
@@ -374,6 +438,7 @@ func (a *Agent) Compact(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	a.recordUsage(comp)
 	summary := strings.TrimSpace(comp.Content)
 	if summary == "" {
 		return "", errors.New("the model returned an empty summary")
@@ -383,6 +448,53 @@ func (a *Agent) Compact(ctx context.Context) (string, error) {
 		{Role: "assistant", Content: "Understood. I have the context and will continue."},
 	})
 	return summary, nil
+}
+
+// recordUsage accumulates the server-reported token usage of a completion.
+// The caller must hold a.mu.
+func (a *Agent) recordUsage(comp *llm.Completion) {
+	if comp == nil || comp.Usage == nil {
+		return
+	}
+	if comp.Usage.PromptTokens > 0 {
+		a.lastPromptTokens = comp.Usage.PromptTokens
+	}
+	a.totalPromptTokens += comp.Usage.PromptTokens
+	a.totalCompletionTokens += comp.Usage.CompletionTokens
+}
+
+// autoCompactReasonLocked checks the auto-compact thresholds. It returns a
+// human-readable reason when the context is at or past the configured
+// percentage. The caller must hold a.mu.
+func (a *Agent) autoCompactReasonLocked() (string, bool) {
+	if a.cfg.AutoCompactPct <= 0 || a.hist.Len() < 2 {
+		return "", false
+	}
+	if a.cfg.MaxContextTokens > 0 && a.lastPromptTokens > 0 {
+		limit := a.cfg.MaxContextTokens * a.cfg.AutoCompactPct / 100
+		if a.lastPromptTokens >= limit {
+			pct := a.lastPromptTokens * 100 / a.cfg.MaxContextTokens
+			return fmt.Sprintf("context at %d/%d tokens (%d%%)", a.lastPromptTokens, a.cfg.MaxContextTokens, pct), true
+		}
+		return "", false
+	}
+	limit := a.cfg.Window * a.cfg.AutoCompactPct / 100
+	if limit > 0 && a.hist.Len() >= limit {
+		pct := a.hist.Len() * 100 / a.cfg.Window
+		return fmt.Sprintf("context at %d/%d messages (%d%%)", a.hist.Len(), a.cfg.Window, pct), true
+	}
+	return "", false
+}
+
+// autoCompactLocked summarizes the history once the threshold is crossed. It
+// is best effort: a failed compaction is reported as an event but never fails
+// the run — the sliding window keeps prompts well-formed either way. The
+// caller must hold a.mu.
+func (a *Agent) autoCompactLocked(ctx context.Context, reason string) {
+	a.emit(Event{Kind: EventCompact, Text: reason})
+	if _, err := a.compactLocked(ctx); err != nil {
+		a.emit(Event{Kind: EventCompact, Text: "auto-compact skipped: " + err.Error()})
+	}
 }
 
 // SetEventSink replaces the progress callback. Set it before calling Run;
@@ -456,6 +568,13 @@ func (a *Agent) Run(ctx context.Context, user string) (string, error) {
 	if user == "" {
 		return "", errors.New("empty task")
 	}
+	// Auto-compact before the new task is appended, so the rollback index
+	// below always refers to the post-compaction history.
+	if a.cfg.AutoCompactPct > 0 {
+		if reason, ok := a.autoCompactReasonLocked(); ok {
+			a.autoCompactLocked(ctx, reason)
+		}
+	}
 	base := a.hist.Len()
 	a.hist.Append(llm.Message{Role: "user", Content: user})
 	if a.cfg.BeginTurn != nil {
@@ -485,6 +604,7 @@ func (a *Agent) Run(ctx context.Context, user string) (string, error) {
 			a.emit(Event{Kind: EventError, Step: step + 1, Err: err})
 			return "", err
 		}
+		a.recordUsage(comp)
 
 		if len(comp.ToolCalls) > 0 {
 			a.hist.Append(llm.Message{

@@ -259,6 +259,18 @@ func applyConfValue(f *File, key, raw string) error {
 			return fmt.Errorf("window: %w", err)
 		}
 		f.Window = &v
+	case "auto_compact_pct":
+		v, err := parseConfInt(raw)
+		if err != nil {
+			return fmt.Errorf("auto_compact_pct: %w", err)
+		}
+		f.AutoCompactPct = &v
+	case "max_context_tokens":
+		v, err := parseConfInt(raw)
+		if err != nil {
+			return fmt.Errorf("max_context_tokens: %w", err)
+		}
+		f.MaxContextTokens = &v
 	case "shell_timeout_sec":
 		v, err := parseConfInt(raw)
 		if err != nil {
@@ -696,6 +708,12 @@ func renderDefaultConf(v Values) []byte {
 	line("max_steps = %d", v.MaxSteps)
 	line("# Conversation messages kept in context.")
 	line("window = %d", v.Window)
+	line("# Auto-compact the conversation when context reaches this percent")
+	line("# (0 disables). Uses max_context_tokens when set, else the window.")
+	line("auto_compact_pct = %d", v.AutoCompactPct)
+	line("# Model context size in tokens for the token-based auto-compact trigger")
+	line("# (0 disables it; the server must report token usage).")
+	line("max_context_tokens = %d", v.MaxContextTokens)
 	line("")
 	line("# Allow the shell tool.")
 	line("shell = %t", v.Shell)

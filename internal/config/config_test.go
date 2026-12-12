@@ -100,6 +100,9 @@ func TestApplyOverlaysOnlySetFields(t *testing.T) {
 	if base.MaxSteps != 40 || base.Window != 64 || base.ShellTimeoutSec != 120 {
 		t.Fatalf("unset fields were clobbered: %+v", base)
 	}
+	if base.AutoCompactPct != 80 || base.MaxContextTokens != 0 {
+		t.Fatalf("auto-compact defaults were clobbered: %+v", base)
+	}
 }
 
 func TestValidateRejectsOutOfRange(t *testing.T) {
@@ -108,6 +111,9 @@ func TestValidateRejectsOutOfRange(t *testing.T) {
 		func() Values { v := Defaults(); v.Temperature = 3; return v }(),
 		func() Values { v := Defaults(); v.MaxSteps = 0; return v }(),
 		func() Values { v := Defaults(); v.Window = 0; return v }(),
+		func() Values { v := Defaults(); v.AutoCompactPct = 101; return v }(),
+		func() Values { v := Defaults(); v.AutoCompactPct = -1; return v }(),
+		func() Values { v := Defaults(); v.MaxContextTokens = -5; return v }(),
 		func() Values { v := Defaults(); v.ShellTimeoutSec = 0; return v }(),
 		func() Values { v := Defaults(); v.Highlight = "neon"; return v }(),
 	}

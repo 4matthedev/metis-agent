@@ -156,12 +156,14 @@ func buildAgent(dir string, resolved *llm.Resolved, v config.Values, systemPromp
 
 	docs := instructions.Load(dir, v.Instructions)
 	cfg := agent.Config{
-		LLM:      router,
-		Registry: registry,
-		System:   systemPrompt,
-		MaxSteps: v.MaxSteps,
-		Window:   v.Window,
-		Mode:     agent.ModeGeneral,
+		LLM:              router,
+		Registry:         registry,
+		System:           systemPrompt,
+		MaxSteps:         v.MaxSteps,
+		Window:           v.Window,
+		AutoCompactPct:   v.AutoCompactPct,
+		MaxContextTokens: v.MaxContextTokens,
+		Mode:             agent.ModeGeneral,
 	}
 	if cfg.System == "" {
 		cfg.System = baseSystemPrompt

@@ -376,3 +376,183 @@ func TestRunDropsPartialToolGroupOnMaxSteps(t *testing.T) {
 		t.Fatalf("history after max steps = %+v, want only the user turn", hist)
 	}
 }
+
+// TestRunTracksServerUsage verifies that server-reported token usage feeds
+// ContextInfo (exact prompt size) and the cumulative totals.
+func TestRunTracksServerUsage(t *testing.T) {
+	fc := &fakeCompleter{responses: []*llm.Completion{
+		{Content: "ok", Usage: &llm.Usage{PromptTokens: 1500, CompletionTokens: 40, TotalTokens: 1540}},
+	}}
+	a, _ := newTestAgent(t, fc, 5)
+
+	if _, err := a.Run(context.Background(), "hi"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	info := a.ContextInfo()
+	if !info.Exact {
+		t.Error("Exact = false, want true after server usage")
+	}
+	if info.PromptTokens != 1500 {
+		t.Errorf("PromptTokens = %d, want 1500", info.PromptTokens)
+	}
+	if info.TotalPromptTokens != 1500 || info.TotalCompletionTokens != 40 {
+		t.Errorf("totals = %d/%d, want 1500/40", info.TotalPromptTokens, info.TotalCompletionTokens)
+	}
+
+	a.Reset()
+	info = a.ContextInfo()
+	if info.Exact || info.TotalPromptTokens != 0 || info.TotalCompletionTokens != 0 {
+		t.Errorf("usage not reset: %+v", info)
+	}
+}
+
+// TestContextInfoFallsBackToEstimate verifies the estimate path when the
+// server reports no usage.
+func TestContextInfoFallsBackToEstimate(t *testing.T) {
+	fc := &fakeCompleter{responses: []*llm.Completion{{Content: "ok"}}}
+	a, _ := newTestAgent(t, fc, 5)
+	if _, err := a.Run(context.Background(), "hi"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	info := a.ContextInfo()
+	if info.Exact {
+		t.Error("Exact = true, want false without server usage")
+	}
+	if info.PromptTokens <= 0 {
+		t.Errorf("PromptTokens = %d, want a positive estimate", info.PromptTokens)
+	}
+}
+
+// collectCompactEvents runs the agent and returns the EventCompact texts.
+func runCollecting(t *testing.T, a *Agent, task string) ([]string, error) {
+	t.Helper()
+	var compacts []string
+	a.SetEventSink(func(ev Event) {
+		if ev.Kind == EventCompact {
+			compacts = append(compacts, ev.Text)
+		}
+	})
+	_, err := a.Run(context.Background(), task)
+	return compacts, err
+}
+
+// TestAutoCompactMessageTrigger verifies that a history at or past the
+// configured percent of the window is summarized before the run.
+func TestAutoCompactMessageTrigger(t *testing.T) {
+	fc := &fakeCompleter{responses: []*llm.Completion{
+		{Content: "session summary"},
+	}}
+	reg := tools.NewRegistry(t.TempDir())
+	a := New(Config{LLM: fc, Registry: reg, System: "sys", MaxSteps: 5, Window: 4, AutoCompactPct: 50})
+	a.LoadHistory([]llm.Message{
+		{Role: "user", Content: "one"},
+		{Role: "assistant", Content: "two"},
+		{Role: "user", Content: "three"},
+		{Role: "assistant", Content: "four"},
+	})
+
+	compacts, err := runCollecting(t, a, "next task")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(compacts) != 1 || !strings.Contains(compacts[0], "messages") {
+		t.Fatalf("compact events = %v, want one message-count reason", compacts)
+	}
+	// The summary call happened, and the main request continues from it.
+	if fc.calls < 2 {
+		t.Fatalf("model calls = %d, want summary + main request", fc.calls)
+	}
+	main := fc.prompts[1]
+	if len(main) < 3 || !strings.Contains(main[1].Content, "session summary") {
+		t.Errorf("main prompt does not continue from the summary: %+v", main)
+	}
+}
+
+// TestAutoCompactTokenTrigger verifies the token-based trigger using the
+// last server-reported prompt size.
+func TestAutoCompactTokenTrigger(t *testing.T) {
+	fc := &fakeCompleter{responses: []*llm.Completion{
+		{Content: "first", Usage: &llm.Usage{PromptTokens: 900, CompletionTokens: 10, TotalTokens: 910}},
+		{Content: "session summary"},
+	}}
+	reg := tools.NewRegistry(t.TempDir())
+	a := New(Config{LLM: fc, Registry: reg, System: "sys", MaxSteps: 5, Window: 64,
+		AutoCompactPct: 80, MaxContextTokens: 1000})
+
+	if _, err := a.Run(context.Background(), "task one"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	compacts, err := runCollecting(t, a, "task two")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(compacts) != 1 || !strings.Contains(compacts[0], "tokens") {
+		t.Fatalf("compact events = %v, want one token-count reason", compacts)
+	}
+}
+
+// TestAutoCompactBelowThresholdNoEvent verifies the trigger stays quiet under
+// the threshold and when disabled.
+func TestAutoCompactBelowThresholdNoEvent(t *testing.T) {
+	fc := &fakeCompleter{responses: []*llm.Completion{{Content: "ok"}}}
+	reg := tools.NewRegistry(t.TempDir())
+	a := New(Config{LLM: fc, Registry: reg, System: "sys", MaxSteps: 5, Window: 64, AutoCompactPct: 80})
+	if _, err := a.Run(context.Background(), "small task"); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	compacts, err := runCollecting(t, a, "another small task")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(compacts) != 0 {
+		t.Errorf("compact events = %v, want none below threshold", compacts)
+	}
+
+	// Disabled: pct = 0 never compacts.
+	fc2 := &fakeCompleter{responses: []*llm.Completion{{Content: "ok"}}}
+	a2 := New(Config{LLM: fc2, Registry: tools.NewRegistry(t.TempDir()), System: "sys", MaxSteps: 5, Window: 2})
+	a2.LoadHistory([]llm.Message{
+		{Role: "user", Content: "one"},
+		{Role: "assistant", Content: "two"},
+	})
+	compacts, err = runCollecting(t, a2, "task")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(compacts) != 0 {
+		t.Errorf("compact events = %v, want none when disabled", compacts)
+	}
+}
+
+// TestAutoCompactFailureKeepsRunAlive verifies a failed summary does not fail
+// the run: the event reports the skip and the task still completes.
+func TestAutoCompactFailureKeepsRunAlive(t *testing.T) {
+	fc := &fakeCompleter{
+		// Slot 0 is the (failing) summary call; slot 1 answers the task.
+		responses: []*llm.Completion{{Content: "unused"}, {Content: "final answer"}},
+		errs:      []error{errors.New("summary server down")},
+	}
+	reg := tools.NewRegistry(t.TempDir())
+	a := New(Config{LLM: fc, Registry: reg, System: "sys", MaxSteps: 5, Window: 2, AutoCompactPct: 50})
+	a.LoadHistory([]llm.Message{
+		{Role: "user", Content: "one"},
+		{Role: "assistant", Content: "two"},
+	})
+
+	var compacts []string
+	a.SetEventSink(func(ev Event) {
+		if ev.Kind == EventCompact {
+			compacts = append(compacts, ev.Text)
+		}
+	})
+	answer, err := a.Run(context.Background(), "task")
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if answer != "final answer" {
+		t.Errorf("answer = %q, want final answer", answer)
+	}
+	if len(compacts) != 2 || !strings.Contains(compacts[1], "skipped") {
+		t.Errorf("compact events = %v, want reason + skipped", compacts)
+	}
+}

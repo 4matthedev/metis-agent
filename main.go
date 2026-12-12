@@ -130,6 +130,8 @@ const helpText = `usage: metis-agent [flags] [--once "task"]
   --thinking LEVEL    thinking level (none|low|medium|high|xhigh, default: none)
   --max-steps N       max agent steps (default: 40)
   --window N          conversation messages kept in context (default: 64)
+  --auto-compact-pct N  auto-compact at N% of context capacity (default: 80, 0 disables)
+  --max-context-tokens N  context size in tokens for the token-based auto-compact trigger (default: 0, uses the message window)
   --system PROMPT     system prompt override
   --dir DIR           project working dir (default: ".")
   --no-shell          disable the shell tool
@@ -182,6 +184,8 @@ func main() {
 	temp := flag.Float64("temp", -1, "temperature")
 	maxSteps := flag.Int("max-steps", 0, "max agent steps")
 	window := flag.Int("window", 0, "conversation messages kept in context")
+	autoCompactPct := flag.Int("auto-compact-pct", 0, "auto-compact when context reaches this percent of capacity (0 disables)")
+	maxContextTokens := flag.Int("max-context-tokens", 0, "context size in tokens for the token-based auto-compact trigger (0 uses the message window)")
 	system := flag.String("system", "", "system prompt override")
 	dir := flag.String("dir", ".", "project working dir")
 	noShell := flag.Bool("no-shell", false, "disable the shell tool")
@@ -335,6 +339,12 @@ func main() {
 	}
 	if set["window"] {
 		v.Window = *window
+	}
+	if set["auto-compact-pct"] {
+		v.AutoCompactPct = *autoCompactPct
+	}
+	if set["max-context-tokens"] {
+		v.MaxContextTokens = *maxContextTokens
 	}
 	if set["shell-timeout"] {
 		v.ShellTimeoutSec = *shellTimeout
@@ -986,8 +996,14 @@ func runREPL(ctx context.Context, a *agent.Agent, opts replOptions) {
 				fmt.Fprintf(os.Stderr, "conversation compacted\n\n%s\n", summary)
 				continue
 			case "/context":
-				msgs, tokens, window := a.ContextInfo()
-				fmt.Fprintf(os.Stderr, "messages  %d (window %d)\napprox    ~%d tokens\nuse /compact to summarize\n", msgs, window, tokens)
+				info := a.ContextInfo()
+				source := "approx"
+				if info.Exact {
+					source = "measured by the server"
+				}
+				fmt.Fprintf(os.Stderr, "messages  %d (window %d)\ntokens    ~%d (%s)\nsession    %d prompt + %d completion tokens total\nuse /compact to summarize\n",
+					info.Messages, info.Window, info.PromptTokens, source,
+					info.TotalPromptTokens, info.TotalCompletionTokens)
 				continue
 			case "/undo":
 				if opts.Undo == nil {
@@ -1125,6 +1141,8 @@ func plainSink() func(agent.Event) {
 			}
 			fmt.Println()
 			wroteText = false
+		case agent.EventCompact:
+			fmt.Fprintf(os.Stderr, "[compact] %s\n", ev.Text)
 		case agent.EventError:
 			if wroteText {
 				fmt.Fprintln(os.Stderr)

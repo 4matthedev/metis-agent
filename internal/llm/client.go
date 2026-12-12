@@ -52,6 +52,17 @@ type Completion struct {
 	Content      string
 	ToolCalls    []ToolCall
 	FinishReason string
+	// Usage reports the server-measured token counts for this turn. It is
+	// nil when the server does not report usage.
+	Usage *Usage
+}
+
+// Usage carries token counts reported by the server for one completion.
+// PromptTokens is the true size of the request context.
+type Usage struct {
+	PromptTokens     int
+	CompletionTokens int
+	TotalTokens      int
 }
 
 type Client struct {
@@ -241,26 +252,53 @@ func AsClientError(err error) (*ClientError, bool) {
 }
 
 type completeRequest struct {
-	Model           string    `json:"model"`
-	Messages        []Message `json:"messages"`
-	Tools           []Tool    `json:"tools"`
-	Stream          bool      `json:"stream"`
-	Temperature     float64   `json:"temperature"`
-	ReasoningEffort string    `json:"reasoning_effort,omitempty"`
+	Model           string         `json:"model"`
+	Messages        []Message      `json:"messages"`
+	Tools           []Tool         `json:"tools"`
+	Stream          bool           `json:"stream"`
+	Temperature     float64        `json:"temperature"`
+	ReasoningEffort string         `json:"reasoning_effort,omitempty"`
+	StreamOptions   *streamOptions `json:"stream_options,omitempty"`
+}
+
+// streamOptions asks OpenAI-compatible servers to include token usage in the
+// final SSE chunk. Servers that ignore unknown fields are unaffected; a strict
+// server that answers 400 triggers one retry without the option (see Complete).
+type streamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
 }
 
 // Complete performs one chat completion. Assistant text deltas are passed to
 // onToken (nil to suppress) as they arrive; the aggregated turn is returned.
 func (c *Client) Complete(ctx context.Context, messages []Message, tools []Tool, onToken func(string)) (*Completion, error) {
+	comp, err := c.completeOnce(ctx, messages, tools, onToken, true)
+	if err != nil {
+		var ce *ClientError
+		if errors.As(err, &ce) && ce.Status == http.StatusBadRequest &&
+			strings.Contains(strings.ToLower(ce.Body), "stream_options") {
+			// A strict server rejected stream_options: retry once without it so
+			// usage reporting can never break a request.
+			return c.completeOnce(ctx, messages, tools, onToken, false)
+		}
+		return nil, err
+	}
+	return comp, nil
+}
+
+func (c *Client) completeOnce(ctx context.Context, messages []Message, tools []Tool, onToken func(string), usage bool) (*Completion, error) {
 	reasoningEffort := c.Thinking.ReasoningEffort()
-	body, err := json.Marshal(completeRequest{
+	req := completeRequest{
 		Model:           c.Model,
 		Messages:        messages,
 		Tools:           tools,
 		Stream:          true,
 		Temperature:     c.Temp,
 		ReasoningEffort: reasoningEffort,
-	})
+	}
+	if usage {
+		req.StreamOptions = &streamOptions{IncludeUsage: true}
+	}
+	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, fmt.Errorf("encode request: %w", err)
 	}
@@ -341,6 +379,37 @@ func isModelNotLoaded(body string) bool {
 
 type sseChunk struct {
 	Choices []sseChoice `json:"choices"`
+	Usage   *sseUsage   `json:"usage"`
+}
+
+// sseUsage accepts both OpenAI field names and Ollama's variants
+// (prompt_eval_count / eval_count); whichever the server fills in is used.
+type sseUsage struct {
+	PromptTokens     int `json:"prompt_tokens"`
+	CompletionTokens int `json:"completion_tokens"`
+	TotalTokens      int `json:"total_tokens"`
+	PromptEvalCount  int `json:"prompt_eval_count"`
+	EvalCount        int `json:"eval_count"`
+}
+
+// usage maps the wire shape onto Usage, preferring Ollama counts when the
+// OpenAI fields are absent.
+func (u *sseUsage) usage() Usage {
+	g := Usage{
+		PromptTokens:     u.PromptTokens,
+		CompletionTokens: u.CompletionTokens,
+		TotalTokens:      u.TotalTokens,
+	}
+	if g.PromptTokens == 0 {
+		g.PromptTokens = u.PromptEvalCount
+	}
+	if g.CompletionTokens == 0 {
+		g.CompletionTokens = u.EvalCount
+	}
+	if g.TotalTokens == 0 {
+		g.TotalTokens = g.PromptTokens + g.CompletionTokens
+	}
+	return g
 }
 
 type sseChoice struct {
@@ -379,6 +448,13 @@ func readStream(sc *bufio.Scanner, ctx context.Context, onToken func(string)) (*
 		var chunk sseChunk
 		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
 			return fmt.Errorf("malformed SSE data (JSON decode error): %v", err)
+		}
+		// Usage arrives in a final chunk with empty choices (when
+		// stream_options.include_usage was requested). Keep the last report.
+		if chunk.Usage != nil {
+			if u := chunk.Usage.usage(); u.PromptTokens > 0 || u.CompletionTokens > 0 {
+				comp.Usage = &u
+			}
 		}
 		for _, ch := range chunk.Choices {
 			if ch.FinishReason != "" {
@@ -516,11 +592,17 @@ func readStream(sc *bufio.Scanner, ctx context.Context, onToken func(string)) (*
 func readJSONCompletion(r io.Reader) (*Completion, error) {
 	var resp struct {
 		Choices []sseChoice `json:"choices"`
+		Usage   *sseUsage   `json:"usage"`
 	}
 	if err := json.NewDecoder(r).Decode(&resp); err != nil {
 		return nil, fmt.Errorf("decode completion: %w", err)
 	}
 	comp := &Completion{}
+	if resp.Usage != nil {
+		if u := resp.Usage.usage(); u.PromptTokens > 0 || u.CompletionTokens > 0 {
+			comp.Usage = &u
+		}
+	}
 	for _, ch := range resp.Choices {
 		comp.FinishReason = ch.FinishReason
 		d := ch.Message

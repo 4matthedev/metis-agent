@@ -2,11 +2,13 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -65,7 +67,7 @@ func TestCompleteParsesStreamedToolCalls(t *testing.T) {
 func TestCompleteNonStreamingJSONFallback(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"hello","tool_calls":[{"id":"x","type":"function","function":{"name":"time","arguments":"{}"}}]},"finish_reason":"stop"}]}`)
+		io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"hello","tool_calls":[{"id":"x","type":"function","function":{"name":"time","arguments":"{}"}}]},"finish_reason":"stop"}],"usage":{"prompt_tokens":42,"completion_tokens":7,"total_tokens":49}}`)
 	}))
 	defer srv.Close()
 
@@ -79,6 +81,100 @@ func TestCompleteNonStreamingJSONFallback(t *testing.T) {
 	}
 	if len(comp.ToolCalls) != 1 || comp.ToolCalls[0].Function.Name != "time" {
 		t.Errorf("unexpected tool calls: %+v", comp.ToolCalls)
+	}
+	if comp.Usage == nil {
+		t.Fatal("usage = nil, want parsed usage")
+	}
+	if comp.Usage.PromptTokens != 42 || comp.Usage.CompletionTokens != 7 || comp.Usage.TotalTokens != 49 {
+		t.Errorf("usage = %+v, want 42/7/49", *comp.Usage)
+	}
+}
+
+func TestCompleteParsesStreamedUsage(t *testing.T) {
+	var sawStreamOptions bool
+	chunks := []string{
+		`{"choices":[{"delta":{"role":"assistant","content":"ok"},"index":0}]}`,
+		`{"choices":[],"usage":{"prompt_tokens":1234,"completion_tokens":56,"total_tokens":1290}}`,
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if opts, ok := body["stream_options"].(map[string]any); ok {
+			sawStreamOptions, _ = opts["include_usage"].(bool)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fl := w.(http.Flusher)
+		for _, c := range chunks {
+			fmt.Fprintf(w, "data: %s\n\n", c)
+			fl.Flush()
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "m", 0)
+	comp, err := c.Complete(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil, nil)
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if !sawStreamOptions {
+		t.Error("request did not ask for stream_options.include_usage")
+	}
+	if comp.Usage == nil {
+		t.Fatal("usage = nil, want parsed usage")
+	}
+	if comp.Usage.PromptTokens != 1234 || comp.Usage.CompletionTokens != 56 || comp.Usage.TotalTokens != 1290 {
+		t.Errorf("usage = %+v, want 1234/56/1290", *comp.Usage)
+	}
+}
+
+func TestCompleteUsageOllamaFieldNames(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[],\"usage\":{\"prompt_eval_count\":100,\"eval_count\":25}}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "m", 0)
+	comp, err := c.Complete(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil, nil)
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if comp.Usage == nil {
+		t.Fatal("usage = nil, want parsed usage")
+	}
+	if comp.Usage.PromptTokens != 100 || comp.Usage.CompletionTokens != 25 || comp.Usage.TotalTokens != 125 {
+		t.Errorf("usage = %+v, want 100/25/125", *comp.Usage)
+	}
+}
+
+func TestStreamOptionsRejectedRetriedWithoutIt(t *testing.T) {
+	var requests int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := atomic.AddInt32(&requests, 1)
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if _, has := body["stream_options"]; has && n == 1 {
+			http.Error(w, `{"error":{"message":"unsupported parameter: stream_options"}}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"fine\"}}]}\n\n")
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "m", 0)
+	comp, err := c.Complete(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil, nil)
+	if err != nil {
+		t.Fatalf("Complete: %v", err)
+	}
+	if comp.Content != "fine" {
+		t.Errorf("content = %q, want fine", comp.Content)
+	}
+	if got := atomic.LoadInt32(&requests); got != 2 {
+		t.Errorf("requests = %d, want 2 (one retry)", got)
 	}
 }
 

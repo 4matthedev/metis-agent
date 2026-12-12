@@ -33,6 +33,7 @@ var plannerReadOnly = map[string]struct{}{
 	"port_check":     {},
 	"todo_write":     {},
 	"todo_read":      {},
+	"memory_read":    {},
 	"http_fetch":     {},
 	"skills":         {},
 }

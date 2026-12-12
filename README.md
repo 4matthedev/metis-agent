@@ -394,10 +394,15 @@ Use `--verify-timeout` to bound each run.
 
 ### Context management
 
-- `/context` shows message count and approximate token usage against `--window`.
+- `/context` shows message count and token usage (exact when the provider reports it) against `--window`.
 - `/compact` asks the model to summarize the session and replaces the history with that summary.
+- Auto-compact: when usage crosses `auto_compact_pct` (default 80) of the window, Metis compacts automatically at the start of the next run. `max_context_tokens` optionally switches the trigger to a fixed token budget. Set `auto_compact_pct` to `0` to disable.
 
 This lets longer sessions continue while retaining important decisions, files, and next steps.
+
+### Project memory
+
+Metis keeps durable notes in `.metis-agent/MEMORY.md` inside the project. The file is loaded into the system prompt on every run, and the agent maintains it with the `memory_read` and `memory_write` tools: dated entries, corrections via replace, and a 16 KB cap that trims the oldest notes. Writes stay inside the project, so they need no approval (unless `approve_edits` is on, in which case the diff is shown first).
 
 ---
 
@@ -560,7 +565,7 @@ JSON arrays), and booleans accept `true`/`false`, `yes`/`no`, `on`/`off`, and
 
 Environment variables use the `METIS_` prefix. Examples:
 
-`METIS_PROVIDER` · `METIS_MODEL` · `METIS_AUTO_APPROVE` · `METIS_SHELL_TIMEOUT_SEC` · `METIS_REDACT_SECRETS` · `METIS_VERIFY` · `METIS_VERIFY_TIMEOUT_SEC` · `METIS_INSTRUCTIONS` · `METIS_FALLBACK_MODELS` · `METIS_THINKING` · `METIS_EMBEDDING_MODEL`
+`METIS_PROVIDER` · `METIS_MODEL` · `METIS_AUTO_APPROVE` · `METIS_SHELL_TIMEOUT_SEC` · `METIS_REDACT_SECRETS` · `METIS_VERIFY` · `METIS_VERIFY_TIMEOUT_SEC` · `METIS_INSTRUCTIONS` · `METIS_FALLBACK_MODELS` · `METIS_THINKING` · `METIS_EMBEDDING_MODEL` · `METIS_AUTO_COMPACT_PCT` · `METIS_MAX_CONTEXT_TOKENS`
 
 See `internal/config/conf.go` and `internal/config/config.go` for the complete
 list.
@@ -576,13 +581,15 @@ list.
 | `fallback_models` | `[]` | Models to try when the active model fails |
 | `thinking` | `""` | Reasoning effort: `none`, `low`, `medium`, `high`, `xhigh` |
 | `embedding_model` | `""` | Embedding model for `semantic_search` |
+| `auto_compact_pct` | `80` | Auto-compact at this % of the context window; `0` disables |
+| `max_context_tokens` | `0` | Token budget for auto-compact; `0` uses the percentage |
 
 ### Instruction files
 
 Metis loads instruction files from:
 
 - Global config directory: `AGENTS.md`, `METIS.md`, `rules.md`.
-- Project directory: `AGENTS.md`, `METIS.md`, `CLAUDE.md`, `.metis-agent/rules.md`, `.metis-agent/instructions.md`.
+- Project directory: `AGENTS.md`, `METIS.md`, `CLAUDE.md`, `.metis-agent/rules.md`, `.metis-agent/instructions.md`, `.metis-agent/MEMORY.md`.
 - Any additional paths listed in `instructions`.
 
 They are appended to the system prompt with their path as a heading.
@@ -671,6 +678,8 @@ Metis exposes tools to the model through a shared registry.
 | `port_check` | Check whether TCP ports accept connections |
 | `todo_write` | Replace the task list for multi-step work |
 | `todo_read` | Read the current task list |
+| `memory_read` | Read the project memory (durable notes loaded every run) |
+| `memory_write` | Save durable knowledge to `.metis-agent/MEMORY.md` |
 | `shell` | Run non-interactive `bash -c` commands |
 
 ### How Metis uses its tools
@@ -821,6 +830,8 @@ CI runs:
 | `--temp` | `0.3` | Temperature |
 | `--max-steps` | `40` | Maximum model/tool iterations per task |
 | `--window` | `64` | Conversation messages kept in context |
+| `--auto-compact-pct` | `80` | Auto-compact at this % of the window; `0` disables |
+| `--max-context-tokens` | `0` | Auto-compact at this token budget; `0` uses the percentage |
 | `--system` | Metis prompt | Override the system prompt |
 | `--dir` | `.` | Working directory for tools and shell |
 | `--no-shell` | `false` | Disable the shell tool |

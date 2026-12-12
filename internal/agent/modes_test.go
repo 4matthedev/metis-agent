@@ -62,6 +62,8 @@ func TestPlannerPolicyRules(t *testing.T) {
 		{"http_fetch", map[string]any{"method": "POST"}, false},
 		{"srv__danger", map[string]any{}, false},
 		{"file_write", map[string]any{}, false},
+		{"memory_read", map[string]any{}, true},
+		{"memory_write", map[string]any{}, false},
 		{"unknown_future_tool", map[string]any{}, false},
 	}
 	for _, c := range cases {

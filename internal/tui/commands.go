@@ -558,8 +558,14 @@ func (m *Model) command(text string) tea.Cmd {
 			return compactDoneMsg{summary: summary, err: err}
 		})
 	case "/context":
-		msgs, tokens, window := m.agent.ContextInfo()
-		text := fmt.Sprintf("messages  %d (window %d)\napprox    ~%d tokens", msgs, window, tokens)
+		info := m.agent.ContextInfo()
+		source := "approx"
+		if info.Exact {
+			source = "measured by the server"
+		}
+		text := fmt.Sprintf("messages  %d (window %d)\ntokens    ~%d (%s)\nsession    %d prompt + %d completion tokens total",
+			info.Messages, info.Window, info.PromptTokens, source,
+			info.TotalPromptTokens, info.TotalCompletionTokens)
 		m.blocks = append(m.blocks, block{kind: blockSystem, text: text + "\n\nuse /compact to summarize the conversation"})
 		m.input.Reset()
 		m.layout()
