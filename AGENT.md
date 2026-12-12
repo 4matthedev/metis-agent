@@ -138,7 +138,7 @@ metis-agent/
 ├── .github/workflows/
 │   ├── ci.yml                  # fmt, vet, build, race, cross-builds
 │   └── release.yml             # tag -> versioned binaries + SHA256SUMS
-├── Makefile                    # make check / race / cover
+├── Makefile                    # make check / race / cover / install
 └── LICENSE                     # MIT
 ```
 
@@ -683,7 +683,7 @@ Bubble Tea model (`tui.go`, ~1400 lines):
 Slash commands (TUI): `/help /clear /reset /status /tools /expand /session
 /sessions /new /resume [id] /autoapprove [on|off] /approve-edits [on|off]
 /model [name] /thinking [level] /theme [auto|dark|light] /compact /context
-/undo /commit [message] /copy /mcp /skills /mode /quit`.
+/memory [clear] /undo /commit [message] /copy /mcp /skills /mode /quit`.
 
 - `/thinking [level]` lists or sets the reasoning effort
   (`none`/`low`/`medium`/`high`/`xhigh`, plus `off`, `1`–`4`, `max`); a bad
@@ -857,6 +857,9 @@ that blocks legitimate workflows; do not remove the approval gate either.**
 | How does `/undo` snapshot files? | `internal/checkpoint/checkpoint.go` |
 | How are credentials redacted? | `internal/redact/redact.go` |
 | How are AGENTS.md/rules loaded? | `internal/instructions/instructions.go` |
+| Where is project memory stored? | `internal/tools/memory.go` (`.metis-agent/MEMORY.md`, loaded by `internal/instructions`) |
+| When does auto-compact fire? | `internal/agent/agent.go` (`autoCompactReasonLocked`, start of `Run`) |
+| How is a release cut? | push a `v*` tag → `release.yml` (§15) |
 | How does `--update` work? | `internal/update/update.go` |
 | How does `--doctor` work? | `internal/doctor/doctor.go` |
 | How do model fallbacks work? | `internal/llm/router.go` + `features.go` |

@@ -69,6 +69,8 @@ metis  Fixed `add` and both tests pass.
 | ✓ | **Verification loop** | Run tests after changes and let Metis respond to failures. |
 | ⛨ | **Approval controls** | Review risky operations and inspect file-edit diffs before writing. |
 | ↺ | **Undo and recovery** | Restore files changed during the previous turn. |
+| ◈ | **Self-managing context** | Exact token usage when the server reports it, and automatic compaction at 80% of the window. |
+| ✎ | **Persistent memory** | Durable project notes in `.metis-agent/MEMORY.md`, loaded into every prompt. |
 | ⇄ | **Extensible** | Connect MCP servers and load reusable Skills. |
 
 ### Built around your workflow
@@ -138,6 +140,7 @@ The installer provides three names on your PATH: **`metis`** (the short command)
 | `~/.local/share/metis-agent/bin/metis-agent` | Binary on Linux |
 | `~/Library/Application Support/metis-agent` | Application data on macOS |
 | `%LOCALAPPDATA%\metis-agent\bin` | Binary on Windows |
+| `~/.local/bin/metis` | Short command (symlink to the launcher) |
 | `~/.local/bin/metis-agent` | Launcher |
 | `~/.config/metis-agent/config.conf` | Linux configuration (preferred) |
 | `~/.config/metis-agent/config.json` | Linux legacy JSON configuration |
@@ -147,7 +150,7 @@ The installer provides three names on your PATH: **`metis`** (the short command)
 | `%APPDATA%\metis-agent\config.json` | Windows legacy JSON configuration |
 | `~/.local/share/metis-agent/backend.log` | Backend logs |
 
-On first run, the installer adds `~/.local/bin` to your shell rc file. Re-running the installer upgrades the binary and backs up an existing config first.
+On first run, the installer adds `~/.local/bin` to your shell rc file. Re-running the installer upgrades the binary and backs up an existing config first. Project memory lives inside each project at `./.metis-agent/MEMORY.md`, not in these global locations.
 
 ### Uninstall
 
@@ -504,7 +507,7 @@ Without an embedding model, `semantic_search` is not offered to the model. Any p
 
 Use `--json` to stream newline-delimited JSON objects to stdout:
 
-`step` · `text` · `tool_call` · `tool_result` · `done` · `error`
+`step` · `text` · `tool_call` · `tool_result` · `compact` · `done` · `error`
 
 Human-facing notices stay on stderr.
 
@@ -691,12 +694,14 @@ Metis exposes tools to the model through a shared registry.
 Metis is instructed to:
 
 1. Explore the project before making changes.
-2. Plan multi-step work with `todo_write`.
-3. Use `repo_map` to orient itself in large codebases.
-4. Prefer `file_edit` or `multi_edit` for precise changes.
-5. Prefer filesystem and Git tools over shell where possible.
-6. Verify changes with `diagnostics` or builds and tests through `shell`.
-7. Use `replace_in_files` with `dry_run=true` before broad mechanical refactors.
+2. Read the project memory (`memory_read`) when prior context may matter.
+3. Plan multi-step work with `todo_write`.
+4. Use `repo_map` to orient itself in large codebases.
+5. Prefer `file_edit` or `multi_edit` for precise changes.
+6. Prefer filesystem and Git tools over shell where possible.
+7. Verify changes with `diagnostics` or builds and tests through `shell`.
+8. Use `replace_in_files` with `dry_run=true` before broad mechanical refactors.
+9. Save durable knowledge with `memory_write` when it learns decisions, gotchas, or conventions.
 
 `subagent` launches a separate read-only agent with its own context, keeping broad research out of the main conversation.
 
@@ -774,7 +779,7 @@ metis-agent/
     ├── checkpoint/                 # Per-turn snapshots for /undo
     ├── embeddings/                 # Cached embedding index
     ├── acp/                        # Agent Client Protocol server
-    ├── instructions/               # AGENTS.md / METIS.md / rules loading
+    ├── instructions/               # AGENTS.md / METIS.md / rules + MEMORY.md loading
     ├── redact/                     # Credential redaction
     ├── update/                     # Release checks and verified updates
     ├── doctor/                     # Installation diagnostics
@@ -796,7 +801,7 @@ Metis follows a tool-driven loop:
 
 A validated sliding window trims old messages without leaving orphaned tool results or incomplete tool-call groups in the prompt.
 
-When a session gets long, `/compact` can replace the history with a model-written summary.
+Token usage is measured from the provider's usage reports when available (estimated otherwise), and `/compact` replaces the history with a model-written summary. When usage crosses `auto_compact_pct` (default 80) of `--window`, or `max_context_tokens` when set, Metis compacts automatically before the next turn — with the same configured model, so no second model is needed. A failed compaction never ends the run.
 
 The client also accepts servers that ignore `stream: true` and return a single JSON completion.
 
@@ -810,6 +815,7 @@ Run the standard checks:
 make check   # gofmt + vet + build + tests
 make race    # tests with the race detector
 make cover   # coverage summary
+make install # build from this checkout and install (scripts/install.sh --from-source)
 ```
 
 CI runs:
@@ -819,6 +825,8 @@ CI runs:
 - `go build`
 - `go test -race`
 - Cross-builds for macOS and Windows
+
+Releases are cut by tagging: `git tag -a vX.Y.Z && git push origin main vX.Y.Z`. The tag triggers the release workflow, which tests, cross-builds, and publishes the binaries. The version string lives only in the tag (`main.version` is injected at build time), so there is nothing to bump in the source.
 
 ---
 
